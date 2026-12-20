@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name          Planets.nu - Planet Forecast Plugin
 // @namespace     planetsnu/planetForecast
-// @version       1.1
-// @date          2026-12-10
+// @version       1.2
+// @date          2026-12-12
 // @description   Forecasts each planet's minerals, credits, supplies, structures, taxes and population for the turns ahead, from planned ship transfers, structures and starbase orders (ship builds, clones, refits, upgrades and starbase construction). Plans are kept in browser storage per game and player.
 // @include       http://planets.nu/*
 // @include       http://play.planets.nu/*
@@ -22,6 +22,9 @@ Change log:
        Movement panel, to plan the predicted speed and course of that allied or enemy ship: the
        course is drawn on the map as a dotted line in its owner's colour, and its fuel is checked
        against what its seen mass lets it carry.
+1.2    Planned courses end with the distance travelled and the destination's coordinates (and
+       planet name), as the client labels a ship's own course. The Forecast tab follows the side
+       panel when another plugin widens it.
 */
 function wrapper() { // wrapper for injection
 
@@ -30,7 +33,7 @@ function wrapper() { // wrapper for injection
 		return;
 	}
 
-	const plugin_version = 1.1;
+	const plugin_version = 1.2;
 	console.log("PlanetForecast plugin version: v" + plugin_version);
 
 	// =============================================================================================
@@ -1333,6 +1336,30 @@ function wrapper() { // wrapper for injection
 			})
 			.join(", ");
 		return stock ? (refit || "No refit") + "; Stock: " + stock : refit;
+	}
+
+	/**
+	 * The parts a Super Refit installs on its ship: per refitted area, the part and how many of it,
+	 * less matching parts already on the ship. Empty when the ship or its hull isn't in the turn.
+	 */
+	function refitPartsNeeded(order) {
+		const ship = order.shipId > 0 ? findShip(order.shipId) : null;
+		const hull = ship ? findHull(ship.hullid) : null;
+		if (!hull) {
+			return [];
+		}
+		const fitted = {
+			engines: { slots: hull.engines, id: ship.engineid, count: hull.engines },
+			beams: { slots: hull.beams, id: ship.beamid, count: ship.beams },
+			torps: { slots: hull.launchers, id: ship.torpedoid, count: ship.torps },
+		};
+		return order.areas
+			.map((a) => {
+				const f = fitted[a.area];
+				const onShip = f && f.id === a.partId ? Math.min(f.slots, f.count || 0) : 0;
+				return { kind: areaStockKind(a.area), partId: a.partId, count: f ? Math.max(0, f.slots - onShip) : 0 };
+			})
+			.filter((p) => p.count > 0);
 	}
 
 	function areaStockKind(area) {
@@ -3223,6 +3250,12 @@ function wrapper() { // wrapper for injection
 			".pf-dock-row input[type=number] { width: 46px !important; }",
 			".pf-dock-row.pf-off { opacity: 0.4; }",
 			".pf-dock-name { margin: 10px 0 0; color: #fff; font-size: 14px; font-weight: bold; }",
+			// A Friendly Requests table's title, with its Copy button beside it.
+			".pf-copy-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0 3px; }",
+			".pf-table-title { color: #cde; font-weight: bold; }",
+			".pf-copy-bar .pf-button { padding: 1px 8px; font-size: 11px; }",
+			// The new UI's page scrolls its tables' headers away; inside a scrolling table they stay put.
+			".pf-mobile .pf-turn-scroll .pf-table th { position: sticky; }",
 			".pf-box { border: 1px solid #445; border-radius: 3px; padding: 6px 8px; margin: 6px 0; }",
 			// The Forecast item in the dashboard's left menu is blue, so it stands out from the client's own.
 			"#PlanetForecastMenuItem, #PlanetForecastMenuItem * { color: #5fb4ff !important; }",
@@ -3238,6 +3271,8 @@ function wrapper() { // wrapper for injection
 			".pf-mobile .pf-button { padding: 6px 12px; }",
 			".pf-mobile .pf-dash { padding: 4px; }",
 			".pf-mobile .pf-dash .pf-table { min-width: 0; width: 100%; }",
+			// Friendly Requests tables that are only as wide as their content.
+			".pf-dash .pf-table.pf-fit, .pf-mobile .pf-dash .pf-table.pf-fit { width: auto; min-width: 0; }",
 		].join("\n");
 		$("<style id='PlanetForecastStyles' type='text/css'></style>").text(css).appendTo("head");
 	}
@@ -3933,7 +3968,7 @@ function wrapper() { // wrapper for injection
 
 	/** A table of a planet's orders, with edit, copy and delete links. */
 	function orderTableHtml(rows, showStructures) {
-		let html = "<table class='pf-table'><thead><tr><th></th><th>T#</th><th class='pf-left'>Order</th><th>Dur</th><th>Trit</th><th>Moly</th><th>MC</th><th>Sup</th>";
+		let html = "<table class='pf-table'><thead><tr><th></th><th>T#</th><th class='pf-left'>Ship</th><th class='pf-left'>Order</th><th>Dur</th><th>Trit</th><th>Moly</th><th>MC</th><th>Sup</th>";
 		html += showStructures ? "<th>ΔF</th><th>ΔM</th><th>ΔD</th><th>Clans</th><th>End</th>" : "";
 		html += "</tr></thead><tbody>";
 		for (const r of rows) {
@@ -3941,7 +3976,9 @@ function wrapper() { // wrapper for injection
 			const cls = r.ignored ? "pf-ignored" : r.short ? "pf-short" : r.problem ? "pf-problem" : "";
 			const label = t.type === OrderType.ShipTransfer ? "Ship Transfer S" + t.entityId : orderLabel(r.order);
 			html += "<tr class='" + cls + "' title='" + esc(r.ignored || r.short || r.problem || t.text) + "'><td class='pf-left'>" + orderActionsHtml(r.order) + "</td>";
-			html += "<td>" + t.turn + "</td><td class='pf-left pf-wrap'>" + esc(label) + "</td>";
+			// The ship a Super Refit is for; a refit that only builds stock has none.
+			const ship = t.type === OrderType.Refit && r.order.shipId > 0 ? String(r.order.shipId) : "";
+			html += "<td>" + t.turn + "</td><td class='pf-left'>" + ship + "</td><td class='pf-left pf-wrap'>" + esc(label) + "</td>";
 			for (const key of ["duranium", "tritanium", "molybdenum", "megacredits", "supplies"]) {
 				html += "<td class='" + signClass(t[key]) + "'>" + t[key] + "</td>";
 			}
@@ -3954,7 +3991,7 @@ function wrapper() { // wrapper for injection
 			html += "</tr>";
 		}
 		if (!rows.length) {
-			html += "<tr><td class='pf-left pf-note' colspan='" + (showStructures ? 13 : 8) + "'>No orders planned.</td></tr>";
+			html += "<tr><td class='pf-left pf-note' colspan='" + (showStructures ? 14 : 9) + "'>No orders planned.</td></tr>";
 		}
 		return html + "</tbody></table>";
 	}
@@ -4228,7 +4265,13 @@ function wrapper() { // wrapper for injection
 		}
 		bar.find(".pf-dock-planned").remove();
 		bar.removeClass("pf-dock-short");
-		bar.find("#BuildShipPic").removeClass("pf-dock-short").removeAttr("title");
+		const pic = bar.find("#BuildShipPic");
+		pic.removeClass("pf-dock-short").removeAttr("title");
+		// Put back the client's own picture (the empty dock) if a planned ship replaced it, so a plan
+		// removed since leaves the slot as the client drew it.
+		if (pic.attr("data-pf-src")) {
+			pic.attr("src", pic.attr("data-pf-src")).removeAttr("data-pf-src");
+		}
 		const order = plannedBuildThisTurn(planet);
 		const starbase = findStarbase(planet.id);
 		if (!order || (starbase && starbase.isbuilding)) {
@@ -4242,8 +4285,12 @@ function wrapper() { // wrapper for injection
 		const beam = vgap.getBeam(order.beamId);
 		const torpedo = vgap.getTorpedo(order.torpedoId);
 		const tubes = order.type === OrderType.Clone ? order.torpCount : order.launcherCount;
-		// The red goes on the ship's picture, not the slot around it.
-		bar.find("#BuildShipPic")
+		// The red goes on the ship's picture, not the slot around it. The client's picture is kept to
+		// put back when the plan is gone.
+		pic.each(function () {
+			$(this).attr("data-pf-src", $(this).attr("src") || "");
+		});
+		pic
 			.attr("src", vgap.hullImg(order.hullId, false, order.beamCount))
 			.toggleClass("pf-dock-short", !!problem)
 			.attr("title", problem || null);
@@ -4829,6 +4876,13 @@ function wrapper() { // wrapper for injection
 			}
 			const color = shipPathColor(ship.ownerid);
 			const pts = [{ x: ship.x, y: ship.y }].concat(steps).map((p) => ({ x: map.screenX(p.x), y: map.screenY(p.y) }));
+			// Zoomed far in, the client spreads out ships at the same place by a random offset that grows
+			// with the zoom, and starts their course lines from there: start from the same place.
+			if (map.zoom > 40 && ship.rndX) {
+				const rnd = map.zoom / 1.5;
+				pts[0].x += ship.rndX * rnd - rnd / 2;
+				pts[0].y += ship.rndY * rnd - rnd / 2;
+			}
 			ctx.save();
 			ctx.setLineDash([]);
 			// A dark band under the course, so it reads over minefields, nebulas and other lines.
@@ -4836,11 +4890,17 @@ function wrapper() { // wrapper for injection
 			ctx.lineWidth = 7;
 			ctx.lineCap = "round";
 			ctx.lineJoin = "round";
+			// The band stops under the arrowhead, so its round end doesn't stick out past the arrow's tip.
+			const endA = pts[pts.length - 2];
+			const endB = pts[pts.length - 1];
+			const endLen = Math.hypot(endB.x - endA.x, endB.y - endA.y);
+			const trim = endLen > 0 ? Math.min(8, endLen) / endLen : 0;
 			ctx.beginPath();
 			ctx.moveTo(pts[0].x, pts[0].y);
-			for (const p of pts.slice(1)) {
+			for (const p of pts.slice(1, -1)) {
 				ctx.lineTo(p.x, p.y);
 			}
+			ctx.lineTo(endB.x - (endB.x - endA.x) * trim, endB.y - (endB.y - endA.y) * trim);
 			ctx.stroke();
 			// Bold dots every 9 pixels along the course.
 			ctx.fillStyle = color;
@@ -4852,7 +4912,9 @@ function wrapper() { // wrapper for injection
 				const a = pts[i - 1];
 				const b = pts[i];
 				const len = Math.hypot(b.x - a.x, b.y - a.y);
-				for (let d = carry; d < len; d += spacing) {
+				// none in the last few pixels, under the arrowhead
+				const until = i === pts.length - 1 ? len - 6 : len;
+				for (let d = carry; d < until; d += spacing) {
 					ctx.beginPath();
 					ctx.arc(a.x + ((b.x - a.x) * d) / len, a.y + ((b.y - a.y) * d) / len, 2.4, 0, Math.PI * 2);
 					ctx.fill();
@@ -4865,33 +4927,58 @@ function wrapper() { // wrapper for injection
 			ctx.textBaseline = "middle";
 			steps.forEach((step, i) => {
 				const p = pts[i + 1];
-				ctx.beginPath();
-				ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
-				ctx.fillStyle = "#000";
-				ctx.fill();
-				ctx.lineWidth = 2.5;
-				ctx.strokeStyle = color;
-				ctx.stroke();
+				// The last one is marked by the arrowhead's tip instead.
+				if (i < steps.length - 1) {
+					ctx.beginPath();
+					ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+					ctx.fillStyle = "#000";
+					ctx.fill();
+					ctx.lineWidth = 2.5;
+					ctx.strokeStyle = color;
+					ctx.stroke();
+				}
 				ctx.lineWidth = 3;
 				ctx.strokeStyle = "#000";
 				ctx.strokeText("T" + step.turn, p.x + 8, p.y - 8);
 				ctx.fillStyle = "#fff";
 				ctx.fillText("T" + step.turn, p.x + 8, p.y - 8);
 			});
-			// An arrowhead at the end of the course, pointing the way the ship goes.
+			// An arrowhead pointing the way the ship goes, its tip exactly on the end of the course.
 			const last = pts[pts.length - 1];
 			const prev = pts[pts.length - 2];
 			const angle = Math.atan2(last.y - prev.y, last.x - prev.x);
+			const back = 12;
+			const half = 6;
+			const bx = last.x - Math.cos(angle) * back;
+			const by = last.y - Math.sin(angle) * back;
 			ctx.beginPath();
-			ctx.moveTo(last.x + Math.cos(angle) * 14, last.y + Math.sin(angle) * 14);
-			ctx.lineTo(last.x + Math.cos(angle + 2.5) * 9 + Math.cos(angle) * 6, last.y + Math.sin(angle + 2.5) * 9 + Math.sin(angle) * 6);
-			ctx.lineTo(last.x + Math.cos(angle - 2.5) * 9 + Math.cos(angle) * 6, last.y + Math.sin(angle - 2.5) * 9 + Math.sin(angle) * 6);
+			ctx.moveTo(last.x, last.y);
+			ctx.lineTo(bx - Math.sin(angle) * half, by + Math.cos(angle) * half);
+			ctx.lineTo(bx + Math.sin(angle) * half, by - Math.cos(angle) * half);
 			ctx.closePath();
+			ctx.lineJoin = "miter";
 			ctx.fillStyle = color;
 			ctx.fill();
 			ctx.lineWidth = 1.5;
 			ctx.strokeStyle = "#000";
 			ctx.stroke();
+			// The distance travelled and where the course ends, as the client labels a ship's own course:
+			// white text 20px below the end, or above it when the course heads up the map.
+			const end = steps[steps.length - 1];
+			const travelled = steps.reduce((sum, s) => sum + s.dist, 0);
+			const endPlanet = vgap.planetAt(end.x, end.y);
+			let label = travelled.toFixed(1) + " to ";
+			label += (endPlanet ? endPlanet.name + " " : "") + "(" + end.x + "," + end.y + ")";
+			const fontSize = map.getFontsize ? map.getFontsize() : 11;
+			ctx.font = fontSize + "px Arial";
+			ctx.textAlign = "center";
+			ctx.textBaseline = "middle";
+			const labelY = last.y < pts[0].y ? last.y - 20 : last.y + 20;
+			ctx.lineWidth = 3;
+			ctx.strokeStyle = "#000";
+			ctx.strokeText(label, last.x, labelY);
+			ctx.fillStyle = "#ffffff";
+			ctx.fillText(label, last.x, labelY);
 			ctx.restore();
 		}
 		drawWarpRadius(map, ctx);
@@ -6104,14 +6191,34 @@ function wrapper() { // wrapper for injection
 		const editingId = order ? order.id : null;
 		const linkedUpgrade = order ? store.linkedOrders(order.id).find((o) => o.type === OrderType.UpgradeBase) || null : null;
 		const parts = { Engine: stockParts("Engine"), Beam: stockParts("Beam"), Torp: stockParts("Torp") };
-		const ownShips = vgap.ships.filter((s) => s.ownerid === playerId()).sort((a, b) => a.id - b.id);
-		const here = ownShips.filter((s) => s.x === planet.x && s.y === planet.y);
-		const elsewhere = ownShips.filter((s) => !(s.x === planet.x && s.y === planet.y));
+		// Ships at the world are split by whether they belong to the starbase's owner: another player's
+		// ship can only be refitted once it changes hands (gsX, or surrendered to the starbase).
+		const baseOwner = planet.ownerid > 0 ? planet.ownerid : playerId();
+		const atWorld = (s) => s.x === planet.x && s.y === planet.y;
+		const byId = (a, b) => a.id - b.id;
+		// Ships already set to refit (at any starbase, from this turn on) are left out, except the one
+		// this refit is for.
+		const refitting = new Set(
+			store
+				.orders()
+				.filter((o) => o.type === OrderType.Refit && o.shipId > 0 && o.turn >= turnNow && o.id !== editingId)
+				.map((o) => o.shipId)
+		);
+		const ships = vgap.ships.filter((s) => !refitting.has(s.id) || (order && s.id === order.shipId));
+		const here = ships.filter((s) => atWorld(s) && s.ownerid === baseOwner).sort(byId);
+		const hereOther = ships.filter((s) => atWorld(s) && s.ownerid !== baseOwner).sort(byId);
+		const elsewhere = ships.filter((s) => !atWorld(s) && s.ownerid === playerId()).sort(byId);
+		const ownerName = (id) => {
+			const p = findPlayer(id);
+			return p && p.username ? p.username : id > 0 ? "player " + id : "unowned";
+		};
 		const shipOption = (s) => "<option value='" + s.id + "'>" + s.id + ": " + esc(s.name) + "</option>";
+		const otherShipOption = (s) => "<option value='" + s.id + "'>" + s.id + ": " + esc(s.name) + " (" + esc(ownerName(s.ownerid)) + ")</option>";
 
 		let html = "<div class='pf-row'><label>Turn <input type='number' data-f='turn' min='" + turnNow + "'></label>";
 		html += "<label>Ship <select data-f='shipId'><option value=''>No ship (stock only)</option>";
-		html += here.length ? "<optgroup label='At " + esc(planet.name) + "'>" + here.map(shipOption).join("") + "</optgroup>" : "";
+		html += here.length ? "<optgroup label='At " + esc(planet.name) + ": starbase owner'>" + here.map(shipOption).join("") + "</optgroup>" : "";
+		html += hereOther.length ? "<optgroup label='At " + esc(planet.name) + ": other players'>" + hereOther.map(otherShipOption).join("") + "</optgroup>" : "";
 		html += elsewhere.length ? "<optgroup label='Elsewhere'>" + elsewhere.map(shipOption).join("") + "</optgroup>" : "";
 		html += "</select></label></div>";
 		html += "<div data-d='name'></div><p class='pf-note' data-d='tech'></p><div data-d='plans'></div>";
@@ -6215,6 +6322,9 @@ function wrapper() { // wrapper for injection
 				name = "<strong>" + esc(ship.name) + "</strong> <span class='pf-note'>(" + esc(hull ? hull.name : "") + ")</span>";
 				if (ship.x !== planet.x || ship.y !== planet.y) {
 					name += "<br><span class='pf-warn'>The ship is not at " + esc(planet.name) + " this turn; it must be there on turn " + esc(turn) + ".</span>";
+				}
+				if (ship.ownerid !== baseOwner) {
+					name += "<br><span class='pf-warn'>The ship belongs to " + esc(ownerName(ship.ownerid)) + ", not the starbase's owner; it must be given to them (gsX) or surrender to the starbase before it can be refitted.</span>";
 				}
 			}
 			modal.body.find("[data-d='name']").html(name);
@@ -6708,11 +6818,73 @@ function wrapper() { // wrapper for injection
 		return (ship ? ship.name : "Ship") + " (S" + id + owner + ")";
 	}
 
+	/** "S12", a ship's id as the Friendly Requests transfers show it. */
+	function shipRef(id) {
+		return "S" + id;
+	}
+
+	/** "P12", a planet's id as the Friendly Requests transfers show it. */
+	function planetRef(id) {
+		return "P" + id;
+	}
+
 	/** "Earth (#12)", with the owner when it isn't the player. */
 	function planetLabel(id) {
 		const planet = findPlanet(id);
 		const owner = planet && planet.ownerid > 0 && planet.ownerid !== playerId() ? ", " + playerLabel(planet.ownerid) : "";
 		return (planet ? planet.name : "Planet") + " (#" + id + owner + ")";
+	}
+
+	/**
+	 * Why a planned transfer of this turn, for Friendly Requests, can't be completed, or "":
+	 *  - the ship can't reach the planet, or its course leaves it in deep space (transferLocationProblem);
+	 *  - a ship to ship transfer's ships aren't both in the turn, or aren't at the same place;
+	 *  - after it, a ship whose cargo can be seen carries less than nothing, more than its hold,
+	 *    more fuel than its tank or more than the most megacredits a ship holds.
+	 */
+	function plannedTransferProblem(order) {
+		const reasons = [];
+		const location = transferLocationProblem(order);
+		if (location) {
+			reasons.push(location);
+		}
+		const ids = order.type === OrderType.ShipToShip ? [order.fromShipId, order.shipId] : [order.shipId];
+		if (order.type === OrderType.ShipToShip) {
+			const a = findShip(order.fromShipId);
+			const b = findShip(order.shipId);
+			if (!a || !b) {
+				reasons.push("Ship S" + (!a ? order.fromShipId : order.shipId) + " is not in this turn.");
+			} else if (order.turn === currentTurn() && (a.x !== b.x || a.y !== b.y)) {
+				reasons.push("S" + a.id + " and S" + b.id + " are not at the same place this turn.");
+			}
+		}
+		for (const id of ids) {
+			const ship = findShip(id);
+			if (!ship || !cargoSeenFor(ship.ownerid)) {
+				continue;
+			}
+			const hull = findHull(ship.hullid);
+			const e = shipCargoTimeline(ship, id, null, null).find((x) => x.kind === "transfer" && x.order.id === order.id);
+			if (!e || e.ignored) {
+				continue;
+			}
+			const after = e.after;
+			const short = CARGO.filter((c) => after[c.key] < 0).map((c) => -after[c.key] + " " + c.label);
+			if (short.length) {
+				reasons.push("S" + id + " doesn't carry enough for this transfer: " + short.join(", ") + " short.");
+			}
+			const weight = after.duranium + after.tritanium + after.molybdenum + after.supplies + after.clans + shipAmmo(ship);
+			if (hull && weight > hull.cargo) {
+				reasons.push("S" + id + " would carry " + weight + " kt, more than its " + hull.cargo + " kt hold.");
+			}
+			if (hull && after.neutronium > hull.fueltank) {
+				reasons.push("S" + id + " would carry " + after.neutronium + " fuel, more than its " + hull.fueltank + " fuel tank.");
+			}
+			if (after.megacredits > MAX_SHIP_MEGACREDITS) {
+				reasons.push("S" + id + " would carry " + after.megacredits + " MC, more than the " + MAX_SHIP_MEGACREDITS + " MC a ship holds.");
+			}
+		}
+		return reasons.join(" ");
 	}
 
 	/** A player's name and race. */
@@ -6725,24 +6897,26 @@ function wrapper() { // wrapper for injection
 	/**
 	 * This turn's transfers between the player and other players, and between other players' ships
 	 * and planets that the player has planned, grouped by the other player: { ownerId, transfers,
-	 * moves }. A transfer is { from, to, cargo (positive amounts), source ("Set in client" or
+	 * builds, moves }. `builds` are the clones and Super Refits planned for this turn at that
+	 * player's starbases or of that player's ships. A transfer is { from, to, cargo (positive amounts), source ("Set in client" or
 	 * "Planned"), order, note }; a mixed transfer (some cargo each way) is split in two. Ships given
 	 * away with gsX are listed too. Each group also gets the movement plans for that player's ships.
-	 * Only players with at least one transfer this turn are listed, ordered by player id.
+	 * Only players with at least one transfer this turn, or a clone or refit, are listed, ordered by
+	 * player id.
 	 */
 	function friendlyRequests() {
 		const turn = currentTurn();
 		const groups = new Map();
 		const group = (ownerId) => {
 			if (!groups.has(ownerId)) {
-				groups.set(ownerId, { ownerId: ownerId, transfers: [], moves: [] });
+				groups.set(ownerId, { ownerId: ownerId, transfers: [], gifts: [], builds: [], moves: [] });
 			}
 			return groups.get(ownerId);
 		};
 		const foreignOwners = (...things) =>
 			Array.from(new Set(things.filter((t) => t && t.ownerid > 0 && t.ownerid !== playerId()).map((t) => t.ownerid)));
 		const add = (owners, transfer) => {
-			if (CARGO.some((c) => transfer.cargo[c.key] > 0) || transfer.gives) {
+			if (CARGO.some((c) => transfer.cargo[c.key] > 0)) {
 				for (const id of owners) {
 					group(id).transfers.push(transfer);
 				}
@@ -6769,8 +6943,8 @@ function wrapper() { // wrapper for injection
 				supplies: s.transfersupplies, megacredits: s.transfermegacredits, clans: s.transferclans,
 			};
 			add(foreignOwners(target), {
-				from: shipLabel(s.id),
-				to: toShip ? shipLabel(s.transfertargetid) : planetLabel(s.transfertargetid),
+				from: shipRef(s.id),
+				to: toShip ? shipRef(s.transfertargetid) : planetRef(s.transfertargetid),
 				cargo: split(cargo, 1),
 				source: "Set in client",
 				order: null,
@@ -6788,16 +6962,18 @@ function wrapper() { // wrapper for injection
 					continue;
 				}
 				const when = o.atTurnEnd ? "Planned, turn end" : "Planned";
-				add(owners, { from: shipLabel(o.shipId), to: planetLabel(o.planetId), cargo: split(o.cargo, 1), source: when, order: o, note: transferLocationProblem(o) || "" });
-				add(owners, { from: planetLabel(o.planetId), to: shipLabel(o.shipId), cargo: split(o.cargo, -1), source: when, order: o, note: transferLocationProblem(o) || "" });
+				const note = plannedTransferProblem(o);
+				add(owners, { from: shipRef(o.shipId), to: planetRef(o.planetId), cargo: split(o.cargo, 1), source: when, order: o, note: note });
+				add(owners, { from: planetRef(o.planetId), to: shipRef(o.shipId), cargo: split(o.cargo, -1), source: when, order: o, note: note });
 			} else if (o.type === OrderType.ShipToShip) {
 				const owners = foreignOwners(findShip(o.shipId), findShip(o.fromShipId));
 				if (!owners.length) {
 					continue;
 				}
 				const when = o.atTurnEnd ? "Planned, turn end" : "Planned";
-				add(owners, { from: shipLabel(o.fromShipId), to: shipLabel(o.shipId), cargo: split(o.cargo, 1), source: when, order: o, note: "" });
-				add(owners, { from: shipLabel(o.shipId), to: shipLabel(o.fromShipId), cargo: split(o.cargo, -1), source: when, order: o, note: "" });
+				const note = plannedTransferProblem(o);
+				add(owners, { from: shipRef(o.fromShipId), to: shipRef(o.shipId), cargo: split(o.cargo, 1), source: when, order: o, note: note });
+				add(owners, { from: shipRef(o.shipId), to: shipRef(o.fromShipId), cargo: split(o.cargo, -1), source: when, order: o, note: note });
 			}
 		}
 
@@ -6806,15 +6982,44 @@ function wrapper() { // wrapper for injection
 			const to = vgap.players.find((p) => p.id !== playerId() && isGiveCode(s, p.id));
 			if (to) {
 				const problem = giveShipProblem(s, to.id);
-				add([to.id], {
-					from: shipLabel(s.id),
+				group(to.id).gifts.push({
+					shipId: s.id,
+					from: playerLabel(playerId()),
 					to: playerLabel(to.id),
-					cargo: emptyCargo(),
-					gives: true,
-					source: "Set in client (" + String(s.friendlycode).toLowerCase() + ")",
-					order: null,
 					note: problem ? "The gsX won't go through: " + problem + "." : "",
 				});
+			}
+		}
+
+		// Clones and Super Refits planned for this turn at another player's starbase, or of another
+		// player's ship, with why each can't be carried out (see shipBuildProblems).
+		const problemsByPlanet = new Map();
+		const buildOrders = store
+			.orders()
+			.filter((o) => o.turn === turn && (o.type === OrderType.Clone || o.type === OrderType.Refit))
+			.sort((a, b) => a.id - b.id);
+		for (const o of buildOrders) {
+			const planet = findPlanet(o.planetId);
+			const owners = foreignOwners(planet, o.shipId > 0 ? findShip(o.shipId) : null);
+			if (!owners.length) {
+				continue;
+			}
+			if (planet && !problemsByPlanet.has(planet.id)) {
+				problemsByPlanet.set(planet.id, shipBuildProblems(planet));
+			}
+			const ship = o.shipId > 0 ? findShip(o.shipId) : null;
+			const request = {
+				order: o,
+				type: ORDER_TYPE_NAMES[o.type],
+				shipId: o.shipId > 0 ? o.shipId : "",
+				ship: ship ? ship.name : o.shipName || "",
+				at: planet ? planet.name + " (#" + planet.id + ")" : "Planet #" + o.planetId,
+				// The Refit / Clones table says "Torps" for torp tubes, to keep its Details short.
+				detail: (o.type === OrderType.Refit ? refitDescription(o) || "Build stock" : cloneDescription(o)).replace(/\bTorp tubes\b/g, "Torps").replace(/\bTorp tube\b/g, "Torp"),
+				note: (planet && problemsByPlanet.get(planet.id).get(o.id)) || "",
+			};
+			for (const id of owners) {
+				group(id).builds.push(request);
 			}
 		}
 
@@ -6836,35 +7041,139 @@ function wrapper() { // wrapper for injection
 		const groups = friendlyRequests();
 		let html = "";
 		if (!groups.length) {
-			html += "<p class='pf-note'>No transfers with other players this turn (turn " + currentTurn() + ").</p>";
+			html += "<p class='pf-note'>No transfers, clones or Super Refits with other players this turn (turn " + currentTurn() + ").</p>";
 			body.html(html);
 			return;
 		}
-		html += "<p class='pf-note'>This turn's transfers with each other player: cargo set in the client to go to their ships or planets, transfers planned for this turn with their ships or planets, and ships given to them with gsX. " +
-			"Movement you have planned for their ships is listed under each player. Rows shaded red have a problem; hover for why.</p>";
+		html += "<p class='pf-note'>This turn's transfers with each other player: cargo set in the client to go to their ships or planets, transfers planned for this turn with their ships or planets, and ships given to them with gsX (in Transfer Ship). " +
+			"This turn's clones and Super Refits at their starbases, or of their ships, are listed next, then the movement you have planned for their ships. Rows shaded red can't be completed; hover for why. " +
+			"Each table shows 10 rows and scrolls past that. Copy puts a whole table on the clipboard, tab separated, to paste into a message or a spreadsheet.</p>";
 		for (const g of groups) {
 			html += "<div class='pf-section'>" + esc(playerLabel(g.ownerId)) + "</div>";
-			html += "<table class='pf-table'><thead><tr><th></th><th class='pf-left'>From</th><th class='pf-left'>To</th>" + CARGO.map((c) => "<th>" + c.label + "</th>").join("") + "<th class='pf-left'>Source</th></tr></thead><tbody>";
-			for (const t of g.transfers) {
-				html += "<tr class='" + (t.note ? "pf-short" : "") + "' title='" + esc(t.note) + "'><td class='pf-left'>" + (t.order ? orderActionsHtml(t.order) : "") + "</td>";
-				html += "<td class='pf-left'>" + esc(t.from) + "</td><td class='pf-left'>" + esc(t.to) + (t.gives ? " <span class='pf-note'>(ship given)</span>" : "") + "</td>";
-				html += CARGO.map((c) => "<td>" + (t.cargo[c.key] || "") + "</td>").join("");
-				html += "<td class='pf-left'>" + esc(t.source) + "</td></tr>";
+			if (g.transfers.length) {
+				let table = "<table class='pf-table pf-fit'><thead><tr><th class='pf-left'>From</th><th class='pf-left'>To</th>" + CARGO.map((c) => "<th>" + c.label + "</th>").join("") + "</tr></thead><tbody>";
+				for (const t of g.transfers) {
+					table += "<tr class='" + (t.note ? "pf-short" : "") + "' title='" + esc(t.note) + "'>";
+					table += "<td class='pf-left'>" + esc(t.from) + "</td><td class='pf-left'>" + esc(t.to) + "</td>";
+					table += CARGO.map((c) => "<td>" + (t.cargo[c.key] || "") + "</td>").join("") + "</tr>";
+				}
+				html += copyableTableHtml("Ship Orders", table + "</tbody></table>");
 			}
-			html += "</tbody></table>";
+			if (g.gifts.length) {
+				let table = "<table class='pf-table'><thead><tr><th>Ship ID</th><th class='pf-left'>From</th><th class='pf-left'>To</th></tr></thead><tbody>";
+				for (const t of g.gifts) {
+					table += "<tr class='" + (t.note ? "pf-short" : "") + "' title='" + esc(t.note) + "'><td>" + shipRef(t.shipId) + "</td>";
+					table += "<td class='pf-left'>" + esc(t.from) + "</td><td class='pf-left'>" + esc(t.to) + "</td></tr>";
+				}
+				html += copyableTableHtml("Transfer Ship", table + "</tbody></table>");
+			}
+			if (g.builds.length) {
+				let table = "<table class='pf-table pf-fit'><thead><tr><th class='pf-nocopy'></th><th class='pf-left'>Request</th><th class='pf-left'>Ship ID</th><th class='pf-left'>Ship</th><th class='pf-left'>At</th><th class='pf-left'>Details</th></tr></thead><tbody>";
+				for (const b of g.builds) {
+					table += "<tr class='" + (b.note ? "pf-short" : "") + "' title='" + esc(b.note) + "'><td class='pf-left pf-nocopy'>" + orderActionsHtml(b.order) + "</td>";
+					table += "<td class='pf-left'>" + esc(b.type) + "</td><td class='pf-left'>" + b.shipId + "</td><td class='pf-left'>" + esc(b.ship) + "</td><td class='pf-left'>" + esc(b.at) + "</td>";
+					table += "<td class='pf-left pf-wrap'>" + esc(b.detail) + "</td></tr>";
+				}
+				html += copyableTableHtml("Refit / Clones", table + "</tbody></table>");
+				// The parts each planet's starbase needs to refit the ships, by planet and part.
+				const needed = new Map();
+				for (const b of g.builds.filter((x) => x.order.type === OrderType.Refit)) {
+					for (const p of refitPartsNeeded(b.order)) {
+						const key = b.order.planetId + "|" + p.kind + "|" + p.partId;
+						const entry = needed.get(key) || { planetId: b.order.planetId, kind: p.kind, partId: p.partId, count: 0 };
+						entry.count += p.count;
+						needed.set(key, entry);
+					}
+				}
+				if (needed.size) {
+					const rows = Array.from(needed.values()).sort((x, y) => x.planetId - y.planetId || x.kind.localeCompare(y.kind) || x.partId - y.partId);
+					let stock = "<table class='pf-table pf-fit'><thead><tr><th class='pf-left'>Planet ID</th><th class='pf-left'>Type</th><th class='pf-left'>Quantity</th></tr></thead><tbody>";
+					for (const r of rows) {
+						const part = stockParts(r.kind).find((x) => x.id === r.partId);
+						stock += "<tr><td class='pf-left'>" + r.planetId + "</td><td class='pf-left'>" + esc(STOCK_LABELS[r.kind] + ": " + (part ? part.name : "?")) + "</td><td class='pf-left'>" + r.count + "</td></tr>";
+					}
+					html += copyableTableHtml("Refit Stock by Planet", stock + "</tbody></table>");
+				}
+			}
 			if (g.moves.length) {
-				html += "<table class='pf-table'><thead><tr><th class='pf-left'>Planned movement</th><th>Warp</th><th class='pf-left'>Course</th><th class='pf-left'>Arrives</th></tr></thead><tbody>";
+				let table = "<table class='pf-table'><thead><tr><th class='pf-left'>Ship</th><th>Warp</th><th class='pf-left'>Course</th><th class='pf-left'>Arrives</th></tr></thead><tbody>";
 				for (const m of g.moves) {
 					const wps = m.plan.waypoints || [];
 					const last = m.steps.length ? m.steps[m.steps.length - 1] : null;
-					html += "<tr><td class='pf-left'>" + esc(shipLabel(m.ship.id)) + "</td><td>" + m.plan.warp + "</td>";
-					html += "<td class='pf-left pf-wrap'>" + (wps.length ? wps.map((wp) => esc(wp.x + ", " + wp.y + " " + placeName(wp.x, wp.y))).join(" → ") : "<span class='pf-note'>Stays put</span>") + "</td>";
-					html += "<td class='pf-left'>" + (last ? "Turn " + last.turn + " at " + esc(placeName(last.x, last.y)) : "") + "</td></tr>";
+					const fuel = plannedFuel(m.ship, m.steps);
+					const note = fuel && fuel.runsOut
+						? "The ship runs out of fuel on the way to turn " + fuel.runsOut.turn + ": the course burns " + fuel.total + " fuel, and the ship can carry at most " + fuel.maxFuel + "."
+						: "";
+					table += "<tr class='" + (note ? "pf-short" : "") + "' title='" + esc(note) + "'><td class='pf-left'>" + esc(shipLabel(m.ship.id)) + "</td><td>" + m.plan.warp + "</td>";
+					table += "<td class='pf-left pf-wrap'>" + (wps.length ? wps.map((wp) => esc(wp.x + ", " + wp.y + " " + placeName(wp.x, wp.y))).join(" → ") : "<span class='pf-note'>Stays put</span>") + "</td>";
+					table += "<td class='pf-left'>" + (last ? "Turn " + last.turn + " at " + esc(placeName(last.x, last.y)) : "") + "</td></tr>";
 				}
-				html += "</tbody></table>";
+				html += copyableTableHtml("Planned Movement", table + "</tbody></table>");
 			}
 		}
 		body.html(html);
+		// Each table shows 10 rows and scrolls the rest; the page itself scrolls through the players.
+		limitTurnRows(body, FRIENDLY_ROWS_SHOWN);
+		body.on("click", "[data-copytable]", function () {
+			const button = $(this);
+			copyText(tableToTsv(button.closest("[data-copywrap]").find("table").first()), (ok) => {
+				button.text(ok ? "Copied" : "Copy failed");
+				setTimeout(() => button.text("Copy"), 1500);
+			});
+		});
+	}
+
+	/** Rows a Friendly Requests table shows before the rest scroll. */
+	const FRIENDLY_ROWS_SHOWN = 10;
+
+	/**
+	 * A table under its title, with a Copy button beside the title (see tableToTsv). The table
+	 * scrolls under its header once it has more rows than limitTurnRows lets it show.
+	 */
+	function copyableTableHtml(title, tableHtml) {
+		return "<div data-copywrap><div class='pf-copy-bar'><span class='pf-table-title'>" + esc(title) + "</span>" +
+			"<button type='button' class='pf-button' data-copytable title='Copy this table to the clipboard, tab separated'>Copy</button></div>" +
+			"<div class='pf-turn-scroll'>" + tableHtml + "</div></div>";
+	}
+
+	/**
+	 * A table as tab separated text, one line per row, header first. Cells marked pf-nocopy (the
+	 * edit and delete links) are left out; tabs and line breaks inside a cell become spaces.
+	 */
+	function tableToTsv(table) {
+		return table
+			.find("tr")
+			.toArray()
+			.map((tr) =>
+				$(tr)
+					.children("th, td")
+					.not(".pf-nocopy")
+					.toArray()
+					.map((cell) => String(cell.textContent || "").replace(/\s+/g, " ").trim())
+					.join("\t")
+			)
+			.join("\n");
+	}
+
+	/** Puts text on the clipboard; `done(ok)` is called once it is there or has failed. */
+	function copyText(text, done) {
+		const fallback = () => {
+			const area = $("<textarea></textarea>").val(text).css({ position: "fixed", top: "-1000px", left: "0" }).appendTo("body");
+			area[0].select();
+			let ok = false;
+			try {
+				ok = document.execCommand("copy");
+			} catch (e) {
+				ok = false;
+			}
+			area.remove();
+			done(ok);
+		};
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(text).then(() => done(true), fallback);
+		} else {
+			fallback();
+		}
 	}
 
 	/** Every game and player slot with plans in browser storage, with a way to delete them. */
@@ -7093,6 +7402,11 @@ function wrapper() { // wrapper for injection
 			return result;
 		};
 		$(window).on("resize", () => ui.position());
+		// Other plugins can widen the side panel after it opens (the Ship Transfer Tracker's columns do),
+		// so follow its size too.
+		if (typeof ResizeObserver !== "undefined" && vgap.more && vgap.more[0]) {
+			new ResizeObserver(() => ui.position()).observe(vgap.more[0]);
+		}
 	}
 
 	const planetForecastPlugin = {
