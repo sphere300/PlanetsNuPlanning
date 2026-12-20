@@ -57,7 +57,7 @@ The **Turns** box at the top sets how many turns ahead to forecast (default 30, 
 
 - **Queue Ship** plans a ship build for a turn. You can pick a ship to take the build's parts from, or use **Add stock** to add parts to the starbase's stock first. The panel shows the build cost with any tech upgrades needed. Planned builds for the current turn are put into the game's build order when the turn loads.
 - **Clone Ship** plans a clone of a ship at the starbase and shows the clone cost next to the normal build cost.
-- **Refit Ship** plans a Super Refit (Federation only) and shows the refit total.
+- **Refit Ship** plans a Super Refit (Federation only) and shows the refit total. The ship list groups ships at the world into the starbase owner's and other players' (with the owner's name), then your ships elsewhere.
 - **Upgrade Starbase** plans tech level upgrades on a chosen turn, with their megacredit cost.
 - **Remove from Queue** takes a planned build out again.
 
@@ -102,6 +102,7 @@ On a ship you don't own, the **Movement** panel lets you plan where you expect i
 
 - Set its speed and add waypoints with **Pick on map**: each click on the map adds one, and a click near a planet goes to the planet. A circle shows how far the ship gets in one turn. Click **Done picking** when finished. **✕ Remove last** takes off the last waypoint.
 - The course is drawn on the map as a dotted line in the owner's colour. Only you see it.
+- The end of the course is labelled like your own ships' courses: the distance travelled, then the destination's coordinates (with the planet's name when it ends at a planet), for example `243.6 to Vulcan (1520,2104)`.
 - Fuel is checked against what the ship can carry at its seen mass.
 - **Clear Plan** removes the plan. Movement plans are for this turn only and are cleared when the next turn loads.
 
@@ -112,12 +113,18 @@ The forecast uses these plans to work out where foreign ships will be. That matt
 - **Deficits**: the first turn on which each planet's planned orders need more than it has, and how much is missing.
 - **Starbases**: every starbase's planned builds, clones, refits and upgrades, with their problems.
 - **Ship Orders**: every ship with planned transfers, in-game transfers or alchemy. Ignored orders and notes show on hover.
-- **Friendly Requests**: this turn's transfers to and from other players, one table per player:
-  - cargo set to go to their ships and planets in the game client,
-  - planned transfers involving their ships or planets this turn, one row per direction,
-  - ships being given with gsX. A gift that won't go through is shaded, with the reason on hover.
+- **Friendly Requests**: this turn's requests with other players, in a section per player with these tables:
+  - **Ship Orders**: cargo set to go to their ships and planets in the game client, planned transfers involving their ships or planets this turn (one row per direction). From and To show only the ID: S12 for a ship, P34 for a planet.
+  - **Transfer Ship**: ships being given with gsX, with the ship ID and the players it goes from and to.
+  - **Refit / Clones**: this turn's clones and Super Refits at that player's starbases, or of their ships, with the ship ID, ship name and planet. A clone or refit that can't be carried out is shaded red, with the reason on hover (for example a ship that must be given over with gsX first).
+  - **Refit Stock by Planet**: the parts each starbase needs to refit those ships (planet ID, part type and quantity), leaving out matching parts already on the ships.
+  - **Planned Movement**: the movement plans of their ships.
 
-  Each player's table is followed by the planned movement of their ships. Players with no transfers this turn are left out, even if their ships have movement plans.
+  In every table, a row that can't be completed is shaded red with the reason on hover: a transfer the ship can't reach, ships that aren't together, cargo the ship doesn't have or can't hold, a gsX that won't go through, a clone or refit that can't be done, or a course that runs out of fuel.
+
+  Players with no transfers, clones or refits this turn are left out, even if their ships have movement plans. Each table shows 10 rows and then scrolls; the page itself scrolls when there are many players.
+
+  A **Copy** button beside each table's title puts that table on the clipboard as tab-separated text, ready to paste into a message or a spreadsheet. The edit and delete links are left out.
 - **Storage**: the games with plans in this browser, with **Export**, **Delete** and **Delete All**, and **Import plans…**.
 
 ## Limitations
